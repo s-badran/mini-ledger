@@ -130,6 +130,9 @@ Database-side guarantees (all in migrations, not just in Python):
   index (migration 0002).
 - Foreign keys tie lines to entries and accounts; an entry's lines can never
   outlive it.
+- `journal_lines` inserts are checked at `COMMIT` by a deferred constraint
+  trigger: an entry must have at least two lines, and debits must equal credits
+  (migration 0003).
 
 There is no balance column anywhere. `account_balance()` computes it per
 request.
@@ -179,7 +182,9 @@ sequenceDiagram
 Three things in that diagram are the point of the project:
 
 - **The invariant check is the first thing that happens.** An unbalanced entry
-  never reaches the database and never takes a lock.
+  never reaches the database and never takes a lock. The same rule is checked
+  again by Postgres at `COMMIT` (the deferred constraint trigger), so a writer
+  that skips the service hits the same wall.
 - **Locks are acquired in id order.** Two postings touching the same accounts in
   opposite request order cannot deadlock, because the database sees the same
   lock order from both.
@@ -216,9 +221,9 @@ boundary of the following day, so a date includes that whole UTC day.
 | Rule | Enforced by | Where |
 |---|---|---|
 | amounts are positive integers | Pydantic + CHECK | `schemas.py`, `ck_journal_lines_amount_positive` |
-| 2+ lines per entry | Pydantic | `EntryCreate.lines` |
+| 2+ lines per entry | Pydantic + deferred trigger | `EntryCreate.lines`, migration 0003 |
 | one line per account per entry | Pydantic | `EntryCreate._reject_duplicate_accounts` |
-| debit total equals credit total | service only | `post_entry` |
+| debit total equals credit total | service + deferred trigger | `post_entry`, migration 0003 |
 | referenced accounts exist | service + foreign key | `post_entry`, `fk_journal_lines_account_id` |
 | posted entries and lines are immutable | database trigger | migration 0001 |
 | one entry per idempotency key | partial unique index | migration 0002 |
@@ -226,9 +231,12 @@ boundary of the following day, so a date includes that whole UTC day.
 | balances never stored | design | `account_balance` |
 | consistent lock order | service | `ORDER BY id` in the `FOR UPDATE` select |
 
-The gap in that table is visible on purpose: the central accounting invariant is
-the one rule the database does not yet enforce. It is discussed under "What I'd
-do differently" in the README.
+Two checks overlap on purpose. `post_entry` sums the lines before touching the
+database so the API can answer `422` with both totals in the message; the
+deferred trigger runs inside `COMMIT` and is what makes the rule true for a
+writer that never calls the service — psql, an import script, a future endpoint.
+Because the trigger is deferred, it sees the finished entry rather than the
+first line inserted.
 
 ## Runtime topology
 

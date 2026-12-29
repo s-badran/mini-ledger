@@ -1,9 +1,11 @@
 """What the ledger refuses to accept, and what it refuses to change afterwards."""
 
+import uuid
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import JournalEntry, JournalLine
@@ -158,6 +160,60 @@ def test_corrections_are_new_entries_not_edits(
     assert reversal.status_code == 201
     assert reversal.json()["id"] != original.json()["id"]
     assert count_entries(db_session) == 2
+
+
+def insert_raw_entry(session: Session, entry_id: uuid.UUID) -> None:
+    session.execute(
+        text("INSERT INTO journal_entries (id, description) VALUES (:id, 'forged')"),
+        {"id": entry_id},
+    )
+
+
+def test_raw_writer_cannot_commit_an_unbalanced_entry(
+    chart: dict[str, str], db_session: Session
+) -> None:
+    # No service, no Pydantic: the shape an import script or a psql session has.
+    entry_id = uuid.uuid4()
+    insert_raw_entry(db_session, entry_id)
+    db_session.execute(
+        text(
+            "INSERT INTO journal_lines (entry_id, position, account_id, side, amount) "
+            "VALUES (:entry, 0, :debit_account, 'debit', 100), "
+            "(:entry, 1, :credit_account, 'credit', 90)"
+        ),
+        {
+            "entry": entry_id,
+            "debit_account": chart["1000"],
+            "credit_account": chart["4000"],
+        },
+    )
+
+    with pytest.raises(IntegrityError, match="does not balance"):
+        db_session.commit()
+    db_session.rollback()
+
+    assert count_entries(db_session) == 0
+    assert count_lines(db_session) == 0
+
+
+def test_raw_writer_cannot_commit_a_single_line_entry(
+    chart: dict[str, str], db_session: Session
+) -> None:
+    entry_id = uuid.uuid4()
+    insert_raw_entry(db_session, entry_id)
+    db_session.execute(
+        text(
+            "INSERT INTO journal_lines (entry_id, position, account_id, side, amount) "
+            "VALUES (:entry, 0, :account, 'debit', 100)"
+        ),
+        {"entry": entry_id, "account": chart["1000"]},
+    )
+
+    with pytest.raises(IntegrityError, match="at least 2 are required"):
+        db_session.commit()
+    db_session.rollback()
+
+    assert count_entries(db_session) == 0
 
 
 # TODO: parameterize these over entry shape (1..5 lines, mixed sides) once the

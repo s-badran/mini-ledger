@@ -68,7 +68,8 @@ constraint in the database. The scope stays small enough to read in one sitting.
    hash is a `409`.
 3. `SELECT ... FOR UPDATE` over the accounts in the entry, ordered by id.
 4. Insert the entry and its lines.
-5. Commit.
+5. Commit. A deferred constraint trigger re-checks the entry's totals here, so
+   Postgres rejects an unbalanced entry even from a writer that skipped step 1.
 
 The row locks are not protecting a stored total, since there isn't one. They
 make the read of the accounts and the write of the entry one critical section per
@@ -104,7 +105,8 @@ Compose publishes Postgres on port **5433**, because 5432 is where whatever
 else you have running already listens. Point `LEDGER_DATABASE_URL` somewhere else
 if you prefer your own server; `app/config.py` is the only place that reads it.
 
-Two migrations: the initial schema, then the idempotency index.
+Three migrations: the initial schema, the idempotency index, then the deferred
+trigger that enforces the balance rule inside Postgres.
 
 ### In a dev container
 
@@ -243,6 +245,8 @@ What the tests pin down:
 - zero, negative and fractional amounts are refused, as is naming the same
   account twice in one entry;
 - unknown accounts are refused before anything is written;
+- a raw SQL writer that skips the service cannot commit an entry that does not
+  balance, or one with fewer than two lines;
 - the trigger rejects `UPDATE` and `DELETE` on posted entries and lines;
 - balances match hand-computed fixtures for all five account types, and the
   `as_of` cutoff falls exactly at midnight UTC;
@@ -279,17 +283,16 @@ build if the models and the migration files have drifted apart.
 
 ## What I'd do differently
 
-1. Enforce the balance rule in the database too. Right now the debit-equals-credit
-   check lives in `services/ledger.py`, so a second writer path (a data import
-   script, say) could insert an unbalanced entry. A deferred constraint trigger
-   on `journal_lines` would make it impossible rather than merely unlikely.
-2. Give idempotency its own table with the stored response and a retention
+1. Give idempotency its own table with the stored response and a retention
    window. Today the key lives on the entry and replays re-serialise the entry,
    which is correct only as long as the response shape never changes under an
    old key.
-3. Store a book timezone per account instead of using UTC days. A German company
+2. Store a book timezone per account instead of using UTC days. A German company
    closing the books on 31 March means 23:00 UTC on 31 March, not midnight, and
    `as_of` currently gets that boundary wrong by an hour or two.
+3. Test the failure modes, not just the happy paths under contention. Nothing in
+   the suite drops a connection mid-transaction or kills a backend during a
+   commit, so the retry story for those cases is reasoned, not proven.
 
 ## License
 
