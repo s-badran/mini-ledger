@@ -10,6 +10,9 @@ have worked on, and both of them are easier to discuss with running code than
 with a diagram: keeping debits and credits in agreement when several clients
 write at the same time, and making a retried `POST` safe to send twice.
 
+The system design, component map and the rules each layer enforces are in
+[`docs/architecture.md`](docs/architecture.md).
+
 ## Why I built it
 
 Most "ledger" examples online skip the parts that make a ledger a ledger. They

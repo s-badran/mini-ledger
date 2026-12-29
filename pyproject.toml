@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "A small double-entry ledger API."
 readme = "README.md"
 requires-python = "==3.12.*"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Saeed Badran", email = "salouri@gmail.com" }]
 dependencies = [
     "alembic==1.20.1",
@@ -25,7 +26,7 @@ dev = [
 ]
 
 [build-system]
-requires = ["setuptools>=75"]
+requires = ["setuptools>=77.0.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
