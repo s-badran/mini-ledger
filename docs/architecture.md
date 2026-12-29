@@ -244,7 +244,9 @@ are what the suite is testing.
 
 **CI.** GitHub Actions starts a `postgres:16-alpine` service container, installs
 the package with dev dependencies, then runs `ruff check`,
-`ruff format --check`, `mypy` (strict) and `pytest`.
+`ruff format --check`, `mypy` (strict), a migration round-trip (`upgrade head`,
+`downgrade base`, `upgrade head`) followed by `alembic check` for model drift,
+and `pytest`.
 
 ## Concurrency model in one paragraph
 

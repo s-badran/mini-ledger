@@ -253,11 +253,15 @@ What the tests pin down:
   deadlocking, and the money nets to zero;
 - twelve threads posting to one account keep every posting.
 
-Coverage is not 100% and I am not going to pretend it is. Untested: the
-`downgrade()` path of either migration, behaviour when the connection drops
-mid-transaction, malformed UUIDs in paths, and any property-based generation of
-random balanced entries. There is also a `TODO` in `tests/test_invariants.py`
-about parameterising the entry shapes; it is honest about where I stopped.
+Coverage is not 100% and I am not going to pretend it is. Untested: behaviour
+when the connection drops mid-transaction, malformed UUIDs in paths, and any
+property-based generation of random balanced entries. There is also a `TODO` in
+`tests/test_invariants.py` about parameterising the entry shapes; it is honest
+about where I stopped.
+
+CI runs one thing the suite does not: the migrations are applied, rolled back to
+`base` and applied again against a fresh database, then `alembic check` fails the
+build if the models and the migration files have drifted apart.
 
 ## Known limitations
 
