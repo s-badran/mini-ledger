@@ -105,8 +105,9 @@ Compose publishes Postgres on port **5433**, because 5432 is where whatever
 else you have running already listens. Point `LEDGER_DATABASE_URL` somewhere else
 if you prefer your own server; `app/config.py` is the only place that reads it.
 
-Three migrations: the initial schema, the idempotency index, then the deferred
-trigger that enforces the balance rule inside Postgres.
+Four migrations: the initial schema, the idempotency index, the deferred trigger
+that enforces the balance rule inside Postgres, and the composite index behind
+entry pagination.
 
 ### In a dev container
 
@@ -218,12 +219,24 @@ was debited (a refund, an overpayment).
 curl -s "$BASE/accounts/$CASH/balance?as_of=2026-10-26"
 ```
 
+List entries, newest first, a page at a time:
+
+```bash
+curl -s "$BASE/entries?limit=2"
+```
+
+The response is `{"items": [...], "next_cursor": "..."}`. Send `next_cursor`
+back as `cursor` for the next page; it is `null` on the last one. `limit`
+defaults to 50 and tops out at 100, and a cursor the API did not issue gets a
+`422`.
+
 Other endpoints: `GET /accounts`, `GET /accounts/{id}`, `GET /entries/{id}`,
 `GET /healthz`.
 
 Status codes, briefly: `201` posted, `200` replayed or read, `409` duplicate
 account code or idempotency key with a different payload, `422` an entry that
-does not balance or references an account that does not exist, `404` unknown id.
+does not balance, references an account that does not exist or carries a
+malformed cursor, `404` unknown id.
 
 ## Testing
 
@@ -255,7 +268,9 @@ What the tests pin down:
 - eight threads posting one key at once produce one entry and seven replays;
 - two threads posting the same accounts in opposite line order finish without
   deadlocking, and the money nets to zero;
-- twelve threads posting to one account keep every posting.
+- twelve threads posting to one account keep every posting;
+- entries page newest-first without gaps or repeats, including when timestamps
+  are identical, and a cursor the API did not issue returns `422`.
 
 Coverage is not 100% and I am not going to pretend it is. Untested: behaviour
 when the connection drops mid-transaction, malformed UUIDs in paths, and any
@@ -276,7 +291,8 @@ build if the models and the migration files have drifted apart.
   small volumes, linear forever.
 - Idempotency keys are never expired. An entry posted with a key keeps that key
   until the row is gone, which in an append-only table means forever.
-- No pagination or filtering on entries. `GET /entries/{id}` only.
+- Entries are listed newest first with cursor pagination, but there is no
+  filtering by account or date yet.
 - Postgres-specific by design: `FOR UPDATE` ordering, partial indexes, a plpgsql
   trigger. Porting this to another database is a rewrite of the interesting
   parts, not a dialect tweak.

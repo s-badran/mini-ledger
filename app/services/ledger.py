@@ -1,9 +1,11 @@
+import base64
 import hashlib
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -34,10 +36,22 @@ class IdempotencyConflict(LedgerError):
         super().__init__(f"idempotency key {key!r} was already used for a different payload")
 
 
+class InvalidCursor(LedgerError):
+    def __init__(self, cursor: str) -> None:
+        self.cursor = cursor
+        super().__init__(f"cursor {cursor!r} is not a cursor this API issued")
+
+
 @dataclass(frozen=True)
 class PostingResult:
     entry: JournalEntry
     replayed: bool
+
+
+@dataclass(frozen=True)
+class EntryPage:
+    entries: list[JournalEntry]
+    next_cursor: str | None
 
 
 @dataclass(frozen=True)
@@ -162,3 +176,46 @@ def account_balance(session: Session, account: Account, as_of: date | None = Non
         balance=signed,
         normal_side=normal,
     )
+
+
+def _encode_cursor(created_at: datetime, entry_id: uuid.UUID) -> str:
+    # Opaque to clients, not secret: the key of the last row on the page.
+    raw = json.dumps({"created_at": created_at.isoformat(), "id": str(entry_id)}).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded))
+        created_at = datetime.fromisoformat(payload["created_at"])
+        entry_id = uuid.UUID(payload["id"])
+    except (ValueError, KeyError, TypeError) as exc:
+        # binascii.Error is a ValueError; malformed JSON and bad UUIDs land
+        # here too. They all mean the same thing: not a cursor we issued.
+        raise InvalidCursor(cursor) from exc
+    if created_at.tzinfo is None:
+        raise InvalidCursor(cursor)
+    return created_at, entry_id
+
+
+def list_entries(session: Session, limit: int, cursor: str | None = None) -> EntryPage:
+    statement = (
+        select(JournalEntry)
+        .options(selectinload(JournalEntry.lines))
+        .order_by(JournalEntry.created_at.desc(), JournalEntry.id.desc())
+        .limit(limit + 1)
+    )
+    if cursor is not None:
+        created_at, entry_id = _decode_cursor(cursor)
+        # Keyset, not OFFSET: the comparison is a row-value check against the
+        # composite index, so a page never shifts when rows are inserted.
+        statement = statement.where(
+            tuple_(JournalEntry.created_at, JournalEntry.id) < (created_at, entry_id)
+        )
+
+    rows = list(session.scalars(statement)) #session.scalars(): Execute a statement and return the results as scalars.
+    has_more = len(rows) > limit
+    entries = rows[:limit]
+    next_cursor = _encode_cursor(entries[-1].created_at, entries[-1].id) if has_more else None
+    return EntryPage(entries=entries, next_cursor=next_cursor)

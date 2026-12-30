@@ -104,7 +104,7 @@ erDiagram
     }
     JOURNAL_ENTRIES {
         uuid id PK
-        timestamptz created_at "DEFAULT now(), indexed"
+        timestamptz created_at "DEFAULT now(), index (created_at, id)"
         varchar_255 description "nullable"
         varchar_255 idempotency_key "nullable, partial unique index"
         varchar_64 request_fingerprint "nullable, sha256 of payload"
@@ -215,6 +215,18 @@ The balance is one SQL statement over `journal_lines` joined to
 `journal_entries`, which gives it a single consistent snapshot under Postgres'
 default READ COMMITTED isolation. The `as_of` cutoff is the midnight UTC
 boundary of the following day, so a date includes that whole UTC day.
+
+### Listing entries
+
+`GET /entries` is keyset pagination rather than `OFFSET`. Rows are ordered by
+`(created_at DESC, id DESC)`; the cursor is the base64 JSON of the last row's
+`(created_at, id)`; the next page asks for `(created_at, id) <` that pair with
+`LIMIT limit + 1`, where the extra row only answers "is there another page".
+Because the predicate is anchored to a row value instead of a count of skipped
+rows, an entry inserted between two page requests cannot make a page repeat or
+skip one. The tie-break on `id` is what lets entries with identical timestamps
+page cleanly, and `ix_journal_entries_created_at_id` serves both the ordering
+and the comparison.
 
 ## Enforcement matrix
 

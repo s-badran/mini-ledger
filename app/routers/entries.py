@@ -1,12 +1,12 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session, selectinload
 
 from app.db import get_session
 from app.models import JournalEntry
-from app.schemas import EntryCreate, EntryRead
+from app.schemas import EntryCreate, EntryPageRead, EntryRead
 from app.services import ledger
 
 router = APIRouter(prefix="/entries", tags=["entries"])
@@ -39,6 +39,23 @@ def create_entry(
         response.status_code = status.HTTP_200_OK
         response.headers["Idempotent-Replay"] = "true"
     return result.entry
+
+
+@router.get("", response_model=EntryPageRead)
+def list_entries(
+    session: SessionDep,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    cursor: Annotated[str | None, Query(max_length=512)] = None,
+) -> EntryPageRead:
+    try:
+        page = ledger.list_entries(session, limit=limit, cursor=cursor)
+    except ledger.InvalidCursor as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+
+    return EntryPageRead(
+        items=[EntryRead.model_validate(entry) for entry in page.entries],
+        next_cursor=page.next_cursor,
+    )
 
 
 @router.get("/{entry_id}", response_model=EntryRead)

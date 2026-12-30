@@ -56,6 +56,11 @@ class EntryRead(BaseModel):
     lines: list[LineRead]
 
 
+class EntryPageRead(BaseModel):
+    items: list[EntryRead]
+    next_cursor: str | None
+
+
 class BalanceRead(BaseModel):
     account_id: uuid.UUID
     as_of: date | None
