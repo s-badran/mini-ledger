@@ -219,6 +219,35 @@ was debited (a refund, an overpayment).
 curl -s "$BASE/accounts/$CASH/balance?as_of=2026-10-26"
 ```
 
+The trial balance is every account's totals as one snapshot:
+
+```bash
+curl -s "$BASE/trial-balance?as_of=2026-10-26"
+```
+
+```json
+{
+  "as_of": "2026-10-26",
+  "accounts": [
+    {
+      "account_id": "b7f1c1a2-...",
+      "code": "1000",
+      "name": "Cash",
+      "type": "asset",
+      "debits": 125000,
+      "credits": 40000,
+      "balance": 85000,
+      "normal_side": "debit"
+    }
+  ],
+  "total_debits": 165000,
+  "total_credits": 165000
+}
+```
+
+The rows and the grand totals come from one SQL statement, so the report is a
+single snapshot even while other clients are posting.
+
 List entries, newest first, a page at a time:
 
 ```bash
@@ -230,8 +259,8 @@ back as `cursor` for the next page; it is `null` on the last one. `limit`
 defaults to 50 and tops out at 100, and a cursor the API did not issue gets a
 `422`.
 
-Other endpoints: `GET /accounts`, `GET /accounts/{id}`, `GET /entries/{id}`,
-`GET /healthz`.
+Other endpoints: `GET /accounts`, `GET /accounts/{id}`, `GET /entries`,
+`GET /entries/{id}`, `GET /trial-balance`, `GET /healthz`.
 
 Status codes, briefly: `201` posted, `200` replayed or read, `409` duplicate
 account code or idempotency key with a different payload, `422` an entry that
@@ -270,7 +299,9 @@ What the tests pin down:
   deadlocking, and the money nets to zero;
 - twelve threads posting to one account keep every posting;
 - entries page newest-first without gaps or repeats, including when timestamps
-  are identical, and a cursor the API did not issue returns `422`.
+  are identical, and a cursor the API did not issue returns `422`;
+- the trial balance matches hand-computed per-account totals, and a posting
+  still uncommitted on another connection is invisible to the report.
 
 Coverage is not 100% and I am not going to pretend it is. Untested: behaviour
 when the connection drops mid-transaction, malformed UUIDs in paths, and any

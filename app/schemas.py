@@ -70,3 +70,23 @@ class BalanceRead(BaseModel):
     # when it is owed. Can go negative; that is information, not an error.
     balance: int
     normal_side: Side
+
+
+class TrialBalanceRow(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    account_id: uuid.UUID
+    code: str
+    name: str
+    type: AccountType
+    debits: int
+    credits: int
+    balance: int
+    normal_side: Side
+
+
+class TrialBalanceRead(BaseModel):
+    as_of: date | None
+    accounts: list[TrialBalanceRow]
+    total_debits: int
+    total_credits: int

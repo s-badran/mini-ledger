@@ -5,11 +5,11 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import ColumnElement, func, select, true, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from app.models import Account, JournalEntry, JournalLine, Side
+from app.models import Account, AccountType, JournalEntry, JournalLine, Side
 from app.schemas import EntryCreate
 
 
@@ -52,6 +52,26 @@ class PostingResult:
 class EntryPage:
     entries: list[JournalEntry]
     next_cursor: str | None
+
+
+@dataclass(frozen=True)
+class AccountTotals:
+    account_id: uuid.UUID
+    code: str
+    name: str
+    type: AccountType
+    debits: int
+    credits: int
+    balance: int
+    normal_side: Side
+
+
+@dataclass(frozen=True)
+class TrialBalance:
+    as_of: date | None
+    accounts: list[AccountTotals]
+    total_debits: int
+    total_credits: int
 
 
 @dataclass(frozen=True)
@@ -214,8 +234,66 @@ def list_entries(session: Session, limit: int, cursor: str | None = None) -> Ent
             tuple_(JournalEntry.created_at, JournalEntry.id) < (created_at, entry_id)
         )
 
-    rows = list(session.scalars(statement)) #session.scalars(): Execute a statement and return the results as scalars.
+    # session.scalars(): execute a statement and return the results as scalars.
+    rows = list(session.scalars(statement))
     has_more = len(rows) > limit
     entries = rows[:limit]
     next_cursor = _encode_cursor(entries[-1].created_at, entries[-1].id) if has_more else None
     return EntryPage(entries=entries, next_cursor=next_cursor)
+
+
+def trial_balance(session: Session, as_of: date | None = None) -> TrialBalance:
+    # One statement, one snapshot: the rows and the grand totals come from the
+    # same read, so a concurrent commit cannot land halfway through the report.
+    cutoff = _day_after(as_of) if as_of is not None else None
+    in_window: ColumnElement[bool] = (
+        JournalEntry.created_at < cutoff if cutoff is not None else true()
+    )
+
+    statement = (
+        select(
+            Account.id,
+            Account.code,
+            Account.name,
+            Account.type,
+            func.coalesce(
+                func.sum(JournalLine.amount).filter(JournalLine.side == Side.debit, in_window),
+                0,
+            ).label("debits"),
+            func.coalesce(
+                func.sum(JournalLine.amount).filter(JournalLine.side == Side.credit, in_window),
+                0,
+            ).label("credits"),
+        )
+        .select_from(Account)
+        # LEFT JOIN keeps accounts with no postings in the report, with zeros.
+        .outerjoin(JournalLine, JournalLine.account_id == Account.id)
+        .outerjoin(JournalEntry, JournalEntry.id == JournalLine.entry_id)
+        .group_by(Account.id, Account.code, Account.name, Account.type)
+        .order_by(Account.code)
+    )
+
+    accounts: list[AccountTotals] = []
+    for row in session.execute(statement):
+        account_id, code, name, account_type, debits, credits = row
+        normal = account_type.normal_side
+        signed = int(debits) - int(credits) if normal is Side.debit else int(credits) - int(debits)
+        accounts.append(
+            AccountTotals(
+                account_id=account_id,
+                code=code,
+                name=name,
+                type=account_type,
+                debits=int(debits),
+                credits=int(credits),
+                balance=signed,
+                normal_side=normal,
+            )
+        )
+
+    return TrialBalance(
+        as_of=as_of,
+        accounts=accounts,
+        total_debits=sum(account.debits for account in accounts),
+        total_credits=sum(account.credits for account in accounts),
+    )

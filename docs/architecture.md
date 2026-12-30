@@ -40,7 +40,8 @@ flowchart TB
     subgraph edge["Edge"]
         main["main.py<br/>create_app, /healthz"]
         accounts_router["routers/accounts.py<br/>create / list / get / balance"]
-        entries_router["routers/entries.py<br/>post entry (201/200/409/422), get entry"]
+        entries_router["routers/entries.py<br/>post entry (201/200/409/422), list, get entry"]
+        reports_router["routers/reports.py<br/>GET /trial-balance"]
     end
 
     subgraph contract["Contract"]
@@ -48,7 +49,7 @@ flowchart TB
     end
 
     subgraph domain["Domain"]
-        ledger["services/ledger.py<br/>post_entry, account_balance<br/>LedgerError hierarchy"]
+        ledger["services/ledger.py<br/>post_entry, account_balance<br/>list_entries, trial_balance<br/>LedgerError hierarchy"]
     end
 
     subgraph persistence["Persistence"]
@@ -57,20 +58,24 @@ flowchart TB
         config["config.py<br/>Settings (LEDGER_*)"]
     end
 
-    migrations["alembic/versions/<br/>0001 schema + triggers<br/>0002 idempotency index"]
+    migrations["alembic/versions/<br/>0001 schema + triggers<br/>0002 idempotency index<br/>0003 balance trigger, 0004 pagination index"]
 
     main --> accounts_router
     main --> entries_router
+    main --> reports_router
     accounts_router --> schemas
     entries_router --> schemas
+    reports_router --> schemas
     accounts_router --> ledger
     entries_router --> ledger
+    reports_router --> ledger
     accounts_router --> models
     entries_router --> models
     ledger --> models
     db --> config
     accounts_router --> db
     entries_router --> db
+    reports_router --> db
     migrations --> models
 ```
 
@@ -228,6 +233,29 @@ skip one. The tie-break on `id` is what lets entries with identical timestamps
 page cleanly, and `ix_journal_entries_created_at_id` serves both the ordering
 and the comparison.
 
+### Trial balance
+
+`GET /trial-balance?as_of=` returns every account's debit and credit totals plus
+the grand totals, in one statement:
+
+```sql
+SELECT a.code, a.name, a.type,
+       COALESCE(SUM(l.amount) FILTER (WHERE l.side = 'debit'  AND e.created_at < :cutoff), 0),
+       COALESCE(SUM(l.amount) FILTER (WHERE l.side = 'credit' AND e.created_at < :cutoff), 0)
+FROM accounts a
+LEFT JOIN journal_lines   l ON l.account_id = a.id
+LEFT JOIN journal_entries e ON e.id = l.entry_id
+GROUP BY a.id
+ORDER BY a.code
+```
+
+The `as_of` cutoff and the debit/credit split live in the same aggregate's
+`FILTER` clauses, so accounts with no postings stay in the report with zeros,
+and the grand totals are computed from the same rows rather than a second
+query. Under READ COMMITTED one statement reads one snapshot: a commit that
+lands while the request runs shows up in full on the next request or not at
+all, never as half of an entry.
+
 ## Enforcement matrix
 
 | Rule | Enforced by | Where |
@@ -273,9 +301,11 @@ and `pytest`.
 Each request gets its own SQLAlchemy session and therefore its own connection
 and transaction. Isolation is Postgres' default, READ COMMITTED. Writers that
 touch the same accounts serialise on `FOR UPDATE`; writers that collide on an
-idempotency key serialise on the unique index. A single balance read is one
-statement and therefore one snapshot, but two separate statements in one request
-would not be a shared snapshot — no current endpoint does that.
+idempotency key serialise on the unique index. Both aggregate reads — one
+account's balance and the trial balance — are a single statement each and
+therefore a single snapshot. Two separate statements in one request would not
+be a shared snapshot; the entries list does use two (entries, then their lines
+by id), which is safe only because posted entries and lines are immutable.
 
 ## Extension points
 
