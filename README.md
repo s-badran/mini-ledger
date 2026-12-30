@@ -314,13 +314,16 @@ What the tests pin down:
   still uncommitted on another connection is invisible to the report;
 - every request echoes or generates an `X-Request-ID`, logs one JSON line, and
   `/readyz` answers `503` when the database session is broken while `/healthz`
-  stays `200`.
+  stays `200`;
+- a backend killed at commit, and a lock wait that times out, write nothing and
+  leave the idempotency key free for a retry;
+- a retry after a commit whose reply was lost replays the original entry rather
+  than posting a second one.
 
-Coverage is not 100% and I am not going to pretend it is. Untested: behaviour
-when the connection drops mid-transaction, malformed UUIDs in paths, and any
-property-based generation of random balanced entries. There is also a `TODO` in
-`tests/test_invariants.py` about parameterising the entry shapes; it is honest
-about where I stopped.
+Coverage is not 100% and I am not going to pretend it is. Untested: malformed
+UUIDs in paths and any property-based generation of random balanced entries.
+There is also a `TODO` in `tests/test_invariants.py` about parameterising the
+entry shapes; it is honest about where I stopped.
 
 CI runs one thing the suite does not: the migrations are applied, rolled back to
 `base` and applied again against a fresh database, then `alembic check` fails the
@@ -352,9 +355,12 @@ build if the models and the migration files have drifted apart.
 2. Store a book timezone per account instead of using UTC days. A German company
    closing the books on 31 March means 23:00 UTC on 31 March, not midnight, and
    `as_of` currently gets that boundary wrong by an hour or two.
-3. Test the failure modes, not just the happy paths under contention. Nothing in
-   the suite drops a connection mid-transaction or kills a backend during a
-   commit, so the retry story for those cases is reasoned, not proven.
+3. Retry transient database failures instead of surfacing them. The failure
+   tests show that retrying a post with the same key is safe, but a lock
+   timeout or a dropped connection still comes back as a `500` and the caller
+   has to know to retry. A small retry-with-backoff layer, limited to requests
+   that carry an `Idempotency-Key`, would turn that safety into a working
+   client experience.
 
 ## License
 
