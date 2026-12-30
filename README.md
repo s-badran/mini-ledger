@@ -260,12 +260,22 @@ defaults to 50 and tops out at 100, and a cursor the API did not issue gets a
 `422`.
 
 Other endpoints: `GET /accounts`, `GET /accounts/{id}`, `GET /entries`,
-`GET /entries/{id}`, `GET /trial-balance`, `GET /healthz`.
+`GET /entries/{id}`, `GET /trial-balance`, `GET /healthz`, `GET /readyz`.
 
 Status codes, briefly: `201` posted, `200` replayed or read, `409` duplicate
 account code or idempotency key with a different payload, `422` an entry that
 does not balance, references an account that does not exist or carries a
 malformed cursor, `404` unknown id.
+
+Every response carries an `X-Request-ID` header — yours if you send a sane one,
+a generated UUID otherwise — and each request writes one JSON line to stderr:
+
+```json
+{"time": "2026-12-30T11:20:16.782+00:00", "level": "INFO", "logger": "app.observability", "message": "request completed", "request_id": "demo-1", "method": "GET", "path": "/healthz", "status": 200, "duration_ms": 4.96}
+```
+
+`/healthz` is liveness and never touches Postgres. `/readyz` runs `SELECT 1` and
+answers `503` when the database is unreachable.
 
 ## Testing
 
@@ -301,7 +311,10 @@ What the tests pin down:
 - entries page newest-first without gaps or repeats, including when timestamps
   are identical, and a cursor the API did not issue returns `422`;
 - the trial balance matches hand-computed per-account totals, and a posting
-  still uncommitted on another connection is invisible to the report.
+  still uncommitted on another connection is invisible to the report;
+- every request echoes or generates an `X-Request-ID`, logs one JSON line, and
+  `/readyz` answers `503` when the database session is broken while `/healthz`
+  stays `200`.
 
 Coverage is not 100% and I am not going to pretend it is. Untested: behaviour
 when the connection drops mid-transaction, malformed UUIDs in paths, and any
@@ -324,6 +337,8 @@ build if the models and the migration files have drifted apart.
   until the row is gone, which in an append-only table means forever.
 - Entries are listed newest first with cursor pagination, but there is no
   filtering by account or date yet.
+- No metrics and no tracing. Structured JSON request logs on stderr are the
+  whole observability story.
 - Postgres-specific by design: `FOR UPDATE` ordering, partial indexes, a plpgsql
   trigger. Porting this to another database is a rewrite of the interesting
   parts, not a dialect tweak.

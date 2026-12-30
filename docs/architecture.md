@@ -38,7 +38,8 @@ dependency is Postgres, and the only schema owner is Alembic.
 ```mermaid
 flowchart TB
     subgraph edge["Edge"]
-        main["main.py<br/>create_app, /healthz"]
+        main["main.py<br/>create_app, /healthz, /readyz"]
+        obs["observability.py<br/>request id + JSON request log"]
         accounts_router["routers/accounts.py<br/>create / list / get / balance"]
         entries_router["routers/entries.py<br/>post entry (201/200/409/422), list, get entry"]
         reports_router["routers/reports.py<br/>GET /trial-balance"]
@@ -63,6 +64,7 @@ flowchart TB
     main --> accounts_router
     main --> entries_router
     main --> reports_router
+    main --> obs
     accounts_router --> schemas
     entries_router --> schemas
     reports_router --> schemas
@@ -295,6 +297,30 @@ the package with dev dependencies, then runs `ruff check`,
 `ruff format --check`, `mypy` (strict), a migration round-trip (`upgrade head`,
 `downgrade base`, `upgrade head`) followed by `alembic check` for model drift,
 and `pytest`.
+
+## Observability
+
+Every HTTP request gets a request id. It is taken from the incoming
+`X-Request-ID` header when it looks safe (up to 128 characters of
+`[A-Za-z0-9._-]`), generated otherwise, echoed on the response, and written
+to one JSON line on stderr together with method, path, status and duration:
+
+```json
+{"time": "2026-12-30T11:20:16.782+00:00", "level": "INFO", "logger": "app.observability",
+ "message": "request completed", "request_id": "demo-1", "method": "GET",
+ "path": "/healthz", "status": 200, "duration_ms": 4.96}
+```
+
+The middleware is a plain ASGI callable rather than `BaseHTTPMiddleware`: it never
+reads a body, so it does not need the response buffering the latter adds. A
+request that raises before a response starts is logged with status 500 and the
+exception still reaches Starlette's error handler.
+
+Two probes answer different questions. `GET /healthz` is liveness and never
+touches Postgres. `GET /readyz` runs `SELECT 1` through the ordinary session
+dependency and answers `503 {"detail": "database is unreachable"}` when that
+fails, so a load balancer stops sending traffic while the process is still
+alive.
 
 ## Concurrency model in one paragraph
 
