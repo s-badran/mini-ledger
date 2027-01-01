@@ -1,37 +1,41 @@
 # Architecture
 
-mini-ledger is a single Python process in front of a single PostgreSQL database.
-Every write is one transaction, every read is one query, and the guarantees the
-system cares about live as close to the data as possible.
+mini-ledger has two local interfaces, an HTTP API and an MCP server, in front
+of one PostgreSQL database. They share application services; every write is one
+transaction, every read is one query, and the guarantees the system cares about
+live as close to the data as possible.
 
 This document describes the moving parts, how they connect, and which layer is
 responsible for which rule. It describes the code as it exists today, not as it
-might be extended. For the plan to add a second interface (MCP), see
-[`mcp-server-plan.md`](mcp-server-plan.md).
+might be extended. The MCP server is a second adapter over the same application
+services, not an HTTP proxy and not a second owner of ledger rules.
 
 ## Reading order for reviewers
 
 If you are skimming the code rather than running it:
 
-1. `app/main.py` — app factory and the two routers
+1. `app/main.py` — app factory and HTTP routers
 2. `app/routers/entries.py` — HTTP edge for the interesting operation
 3. `app/services/ledger.py` — invariants, locking, idempotency, balance query
 4. `app/models.py` + `alembic/versions/` — schema and database-side guarantees
-5. `tests/` — the claims above, exercised against real Postgres
+5. `mcp_server/server.py` — MCP tools, resources, and prompt adapter
+6. `tests/` — the claims above, exercised against real Postgres
 
 ## System context
 
 ```mermaid
 flowchart LR
     client["HTTP client<br/>curl, service, tests"] -->|"JSON over HTTP :8000"| api["mini-ledger API<br/>FastAPI + uvicorn"]
+  host["MCP host<br/>Inspector, VS Code"] -->|"stdio JSON-RPC"| mcp["mini-ledger MCP<br/>server"]
     api -->|"SQLAlchemy 2.0 + psycopg 3<br/>one session per request"| db[("PostgreSQL 16<br/>:5433 on the host")]
+  mcp -->|"SQLAlchemy 2.0 + psycopg 3<br/>one session per tool/resource"| db
     ops["Operator"] -->|"alembic upgrade head"| db
     ci["GitHub Actions"] -->|"ruff, mypy, pytest"| api
     ci -->|"postgres service container"| db
 ```
 
-There is no message broker, no cache, no second datastore. The only runtime
-dependency is Postgres, and the only schema owner is Alembic.
+There is no message broker, no cache, and no second datastore. Both adapters
+use the same Postgres database and Alembic schema.
 
 ## Components
 
@@ -43,6 +47,7 @@ flowchart TB
         accounts_router["routers/accounts.py<br/>create / list / get / balance"]
         entries_router["routers/entries.py<br/>post entry (201/200/409/422), list, get entry"]
         reports_router["routers/reports.py<br/>GET /trial-balance"]
+        mcp_server["mcp_server/server.py<br/>tools, resources, prompt"]
     end
 
     subgraph contract["Contract"]
@@ -71,13 +76,16 @@ flowchart TB
     accounts_router --> ledger
     entries_router --> ledger
     reports_router --> ledger
+    mcp_server --> ledger
     accounts_router --> models
     entries_router --> models
+    mcp_server --> models
     ledger --> models
     db --> config
     accounts_router --> db
     entries_router --> db
     reports_router --> db
+    mcp_server --> db
     migrations --> models
 ```
 
@@ -86,16 +94,17 @@ flowchart TB
 | Layer | Owns | Does not own |
 |---|---|---|
 | `routers/` | HTTP shape, status codes, headers, translating `LedgerError` into responses | business rules |
+| `mcp_server/` | MCP tools/resources/prompts, MCP input/output and error translation | ledger rules, authentication, persistence policy |
 | `schemas.py` | payload validation and response serialisation | database access |
 | `services/ledger.py` | invariants, transaction flow, lock ordering, idempotency, balance arithmetic | anything FastAPI-specific |
 | `models.py` | table shape, constraints, relationships | queries beyond mapping |
 | `alembic/` | schema evolution, append-only triggers, partial index | application logic |
 | `config.py` | env-driven settings, one entry point for the database URL | — |
 
-The rule the layout enforces: a router may read a model directly for a trivial
-lookup (fetch an account by id, fetch an entry), but nothing that has a domain
-rule attached to it happens outside `services/ledger.py`. Posting is the only
-operation with such rules today, and balancing is the only computed read.
+The rule the layout enforces: either adapter may read a model directly for a
+trivial lookup (fetch an account by id, fetch an entry), but nothing that has a
+domain rule attached to it happens outside `services/ledger.py`. Posting,
+balance arithmetic, and entry pagination are shared service operations.
 
 ## Data model
 
@@ -284,7 +293,11 @@ first line inserted.
 
 **Local development.** `docker compose up -d db` starts Postgres 16 on host port
 5433. `uvicorn app.main:app` runs on the host and reaches the database through
-`LEDGER_DATABASE_URL`, which `app/config.py` reads from the environment.
+`LEDGER_DATABASE_URL`, which `app/config.py` reads from the environment. The
+MCP server runs separately with `python -m mcp_server` over stdio (or
+`mcp dev mcp_server/server.py` when using the Inspector) and opens its own
+SQLAlchemy session for each tool/resource call. This is a local trusted-process
+design; neither interface currently authenticates end users.
 
 **Tests.** `pytest` uses `LEDGER_TEST_DATABASE_URL` (default: the same server,
 database `ledger_test`). `tests/conftest.py` creates that database if needed,
@@ -341,12 +354,15 @@ provide a session:
 
 - the HTTP routers in `app/routers/` (today),
 - a CLI or batch importer (not built),
-- an MCP server exposing the same operations as agent tools (planned in
-  [`mcp-server-plan.md`](mcp-server-plan.md)).
+- the MCP server in `mcp_server/`, exposing the same operations as tools,
+  resources, and a prompt.
 
 An adapter should reuse `app/schemas.py` for validation and `services/ledger.py`
 for behaviour, and keep its own translation of `LedgerError` into whatever the
-transport considers an error.
+transport considers an error. The MCP adapter shares services with REST and
+uses direct database reads for simple lookups; a remote or multi-user deployment
+could instead make MCP call the authenticated HTTP API so identity and policy
+stay at that boundary.
 
 ## Non-goals
 

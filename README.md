@@ -361,6 +361,13 @@ build if the models and the migration files have drifted apart.
    has to know to retry. A small retry-with-backoff layer, limited to requests
    that carry an `Idempotency-Key`, would turn that safety into a working
    client experience.
+4. Put a remote or multi-user MCP adapter over the authenticated HTTP API
+  instead of letting it connect to Postgres directly. This local stdio MCP
+  adapter is a second trusted interface and calls the same application
+  services as REST; if the API later owns user authentication and authorization,
+  an MCP-over-API adapter can forward the caller's identity and keep that
+  boundary centralized. The extra HTTP hop is worthwhile when the API is the
+  shared security boundary, but not necessary for this single-user local app.
 
 ## License
 
